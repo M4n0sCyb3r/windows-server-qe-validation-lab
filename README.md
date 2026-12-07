@@ -1,186 +1,82 @@
 # Windows Server QE Validation Lab
 
-[![Windows Server QE CI](https://github.com/M4n0sCyb3r/windows-server-qe-validation-lab/actions/workflows/ci.yml/badge.svg)](https://github.com/M4n0sCyb3r/windows-server-qe-validation-lab/actions/workflows/ci.yml)
+[![Offline QE Checks](https://github.com/M4n0sCyb3r/windows-server-qe-validation-lab/actions/workflows/ci.yml/badge.svg)](https://github.com/M4n0sCyb3r/windows-server-qe-validation-lab/actions/workflows/ci.yml)
 
-A hands-on Windows Server Quality Engineering lab for building repeatable, baseline-driven infrastructure validation using PowerShell, Ansible, JSON, Python, Bash, and Git.
+A personal Hyper-V lab for Windows Server quality engineering. It compares a domain controller and a member server against role-specific baselines, captures expected and observed state as JSON, and returns an exit code that distinguishes a configuration mismatch from a workflow or evidence error.
 
-## Project Overview
+## Architecture
 
-This project validates the configuration of a Windows Server domain controller against a defined baseline.
+| Component | Role |
+| --- | --- |
+| **DC01** | Windows Server domain controller running AD DS and DNS, with its own [baseline](vars/dc01-baseline.yml) and [validation suite](playbooks/dc01-validation-suite.yml). |
+| **SRV01** | Domain-joined Windows Server member server, with its own [baseline](vars/srv01-baseline.yml) and [validation suite](playbooks/srv01-validation-suite.yml). |
+| **Ubuntu on WSL** | Ansible connects to the lab VMs over WinRM and runs PowerShell collectors. YAML baselines define the expected state, and Ansible records assertions and exports JSON on the control node. |
+| **Reporting** | Bash runs preflight and the host suites. Python validates and summarizes the [host evidence](scripts/qe_report.py) and [combined infrastructure evidence](scripts/infrastructure_report.py). |
 
-The current lab target is `DC01` in the `corp.lab` test environment.
+The collectors inspect Windows configuration without applying the baseline. Tasks that export security policy use temporary files. The repository separates [inventory](inventory/), [baseline variables](vars/), [playbooks and reusable tasks](playbooks/), [workflow and reporting scripts](scripts/), and [tests and fixtures](tests/).
 
-The validation framework follows this QE workflow:
+## Validation coverage
 
-```text
-Expected Configuration
-        ↓
-Collect Actual Windows State
-        ↓
-Compare Actual vs Expected
-        ↓
-PASS / FAIL Assertions
-        ↓
-Structured QE Results
-        ↓
-JSON Evidence
-        ↓
-Python Reporting
-        ↓
-Automation Exit Code
-```
+| Area | Checks in the host suites |
+| --- | --- |
+| Identity and networking | Hostname, domain membership and role, Windows Time synchronization, IPv4 and DNS client configuration. |
+| Services and roles | Required services, service state and startup mode, and role-specific Windows features. |
+| Firewall and security policy | Windows Firewall Domain profile enabled state, account and lockout policy, role-aware Administrators membership, built-in account state, User Rights Assignment, selected Advanced Audit Policy subcategories, and selected Security Options. |
+| Event logs and operational health | System log configuration, recent Critical and Error events, installed hotfix and OS build evidence, reboot indicators, and scheduled task configuration. System log size is compared against the baseline using the modern API, classic API, and registry. [Event log change](https://github.com/M4n0sCyb3r/windows-server-qe-validation-lab/pull/33) |
+| Role-specific checks | DC01 adds SMB signing registry, WinRM Basic authentication, and required file and hosts-file content checks. SRV01 adds Microsoft Defender health and preference checks. |
 
-The validation tasks are designed to be read-only whenever possible so testing does not modify the system under test.
+The host suites support tags such as `firewall`, `eventlog`, and `userrights` for targeted validation. A tagged run reports evidence for the requested scope. The firewall check covers the profile's enabled state.
 
-## Current Validation Coverage
+## Run the lab
 
-The suite currently validates:
+Use Bash, Python 3 (available as `python`), Ansible with the `ansible.windows` collection, and Python WinRM support on the control node. Use isolated Windows lab VMs reachable over WinRM with an account that can read the configurations under test.
 
-- Windows services
-  - DNS
-  - NTDS
-  - WinRM
-  - Service existence
-  - Running state
-  - Automatic startup mode
-- DNS client configuration
-- Required Windows features
-  - Active Directory Domain Services
-  - DNS
-- SMB signing registry configuration
-- Required file existence
-- Required hosts file content
-
-## Project Structure
-
-```text
-windows-qe-lab/
-├── inventory/
-├── playbooks/
-│   ├── dc01-validation-suite.yml
-│   └── tasks/
-│       ├── validate-services.yml
-│       ├── validate-dns.yml
-│       ├── validate-features.yml
-│       ├── validate-registry.yml
-│       └── validate-files.yml
-├── vars/
-│   ├── dc01-baseline.yml
-│   └── dc01-negative-baseline.yml
-├── scripts/
-│   ├── qe_report.py
-│   ├── run-qe-validation.sh
-│   ├── run-qe-negative-test.sh
-│   └── run-qe-missing-report-test.sh
-└── reports/
-```
-
-## Run the Validation Workflow
-
-From the project root:
+1. Adapt [the inventory](inventory/hosts.yml) and host baselines to your lab. The sample inventory uses WinRM with NTLM.
+2. Use [the vault template](inventory/group_vars/windows.example.yml) to create an encrypted `inventory/group_vars/windows.yml` with your local lab credentials. Git ignores this file.
+3. From the repository root, create the local reports directory and run the full workflow.
 
 ```bash
-./scripts/run-qe-validation.sh
+mkdir -p reports
+./scripts/run-infrastructure-validation.sh
 ```
 
-The workflow:
+Preflight checks the inventory, local vault, and reachability of both hosts. The workflow then runs both host suites and summarizes their fresh reports. For a single host, use `./scripts/run-qe-validation.sh` for DC01 or `./scripts/run-srv01-validation.sh` for SRV01.
 
-1. Runs the Ansible validation suite against DC01.
-2. Collects structured expected-vs-actual results.
-3. Exports the results to JSON.
-4. Processes the JSON with Python.
-5. Displays a concise QE validation report.
-6. Returns an automation-friendly exit code.
+[Controlled negative scenarios](playbooks/) change expected values to exercise failure detection. The [infrastructure negative test](scripts/run-infrastructure-negative-test.sh) exits successfully when DC01 passes and SRV01 produces the expected structured failure. A [missing-report test](scripts/run-qe-missing-report-test.sh) exercises the evidence-error path.
 
-Example successful result:
+### Pester service validation
 
-```text
-Total tests:  9
-Passed:       9
-Failed:       0
-```
-
-## Exit Codes
-
-The test harness uses exit codes to distinguish different outcomes:
-
-| Exit Code | Meaning |
-|---|---|
-| `0` | Validation completed successfully |
-| `1` | One or more validation tests failed |
-| `2` | Workflow or report-generation failure |
-
-This allows the framework to integrate with future CI/CD or automated test systems.
-
-## Controlled Negative Testing
-
-The project includes controlled negative tests to verify that the reporting system detects failures correctly.
-
-Run:
+The [Pester suite](tests/pester/SRV01.Services.Tests.ps1) checks whether the WinRM service exists on SRV01 and whether it is running when present. It has its own playbook and reporter. Install a compatible Pester module on SRV01 that supports the [collector's](scripts/Invoke-PesterQe.ps1) `Invoke-Pester -Script -PassThru` arguments and `TestResult` output.
 
 ```bash
-./scripts/run-qe-negative-test.sh
+mkdir -p reports
+ansible-playbook -i inventory/hosts.yml playbooks/run-srv01-pester.yml --ask-vault-password \
+  && python scripts/pester_report.py reports/srv01-pester-results.json
 ```
 
-The current controlled negative test produces an intentional SMB signing mismatch and verifies that the Python reporter:
+The playbook exports schema-v1 JSON with the Pester version, counts for passed, failed, skipped, and pending tests, and individual test results. This Pester report is separate from the two-host infrastructure report.
 
-- detects the failure;
-- reports expected vs actual values;
-- returns exit code `1`.
+## Evidence and exit codes
 
-A separate workflow-error test verifies missing-report handling:
+The host suites write schema-v2 evidence to `reports/dc01-qe-results.json` and `reports/srv01-qe-results.json`. Each envelope records `requested_scopes`, `completed_scopes`, and a `results` array with `test`, `expected`, `actual`, and `result` fields. Where available, records preserve supporting observations such as structured System events. The host wrappers remove prior reports before starting so a stale file cannot stand in for a new run.
 
-```bash
-./scripts/run-qe-missing-report-test.sh
-```
+| Exit | Meaning in the host and infrastructure workflows |
+| --- | --- |
+| `0` | **PASS.** The workflow completed successfully, the requested scopes completed, and the reported checks passed. |
+| `1` | **FAIL.** Trustworthy evidence records a baseline mismatch. An assertion can stop the suite before later scopes run. |
+| `2` | **ERROR.** The workflow could not support a verdict. Examples include a preflight failure, missing or malformed evidence, invalid scope metadata, or incomplete coverage without a trustworthy recorded failure. |
 
-This returns exit code `2`.
+The combined workflow gives ERROR precedence when either host or the infrastructure reporter returns an error. The reporters also accept legacy result-list fixtures, which carry individual outcomes without coverage metadata. Keep generated reports and raw lab output local. Git ignores `reports/`.
 
-## Structured Test Results
+## Recorded results
 
-Validation results use a consistent structure:
+| Historical result | Public evidence |
+| --- | --- |
+| **64/64 live infrastructure checks passed** | DC01 **34/34** and SRV01 **30/30**. The Security Options change recorded this milestone, the structured event evidence change repeated it, and the later System event log change recorded the same split. [Security Options](https://github.com/M4n0sCyb3r/windows-server-qe-validation-lab/pull/23) · [Structured events](https://github.com/M4n0sCyb3r/windows-server-qe-validation-lab/pull/24) · [Event log follow-up](https://github.com/M4n0sCyb3r/windows-server-qe-validation-lab/pull/33) |
+| **24/24 local QE harness tests passed** | The Pester integration PR records 24 passed, zero failed, and a local CI exit code of 0. The harness exercises reporting and workflow behavior, including the Pester JSON reporter with fixtures. [Pester integration](https://github.com/M4n0sCyb3r/windows-server-qe-validation-lab/pull/32) |
 
-```json
-{
-    "test": "SMB Signing",
-    "expected": 1,
-    "actual": 1,
-    "result": "PASS"
-}
-```
+These results describe the lab configurations and test runs recorded in the linked pull requests.
 
-These records are collected by Ansible into `qe_results`, exported as JSON, and processed by Python.
+## Offline CI
 
-Generated runtime reports are stored under `reports/` and excluded from Git.
-
-## Technologies Practiced
-
-- Windows Server
-- PowerShell
-- Ansible
-- YAML
-- JSON
-- Python
-- Bash
-- Git
-- Infrastructure validation
-- Configuration baselines
-- Automated testing
-- Negative testing
-- Expected-vs-actual comparison
-- Failure propagation and exit codes
-- QE troubleshooting
-
-## Quality Engineering Principles
-
-This lab emphasizes:
-
-- establish the expected baseline first;
-- independently collect actual system state;
-- compare actual state against requirements;
-- use explicit PASS/FAIL assertions;
-- keep validation read-only where possible;
-- distinguish system failures from test-framework failures;
-- use controlled negative tests to prove failure detection;
-- produce repeatable machine-readable evidence;
-- preserve known-good checkpoints with Git.
+The [GitHub Actions workflow](.github/workflows/ci.yml) runs on an Ubuntu runner for pushes and pull requests. It checks selected Bash scripts, Python reporters, and Ansible playbooks for syntax and runs the fixture-based harness. The badge reflects this offline job. Live Windows validation and execution of Pester tests on SRV01 require the lab. [Recorded offline run](https://github.com/M4n0sCyb3r/windows-server-qe-validation-lab/actions/runs/40006747844)
