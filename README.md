@@ -2,185 +2,82 @@
 
 [![Windows Server QE CI](https://github.com/M4n0sCyb3r/windows-server-qe-validation-lab/actions/workflows/ci.yml/badge.svg)](https://github.com/M4n0sCyb3r/windows-server-qe-validation-lab/actions/workflows/ci.yml)
 
-A hands-on Windows Server Quality Engineering lab for building repeatable, baseline-driven infrastructure validation using PowerShell, Ansible, JSON, Python, Bash, and Git.
+Automated, read-only checks that compare two Windows servers against a recorded baseline and report collected validation results as evidence. Built with Ansible, PowerShell, Python and Bash in a personal Hyper-V lab.
 
-## Project Overview
+**Latest recorded lab run (October 23, 2026):** DC01 34 of 34 and SRV01 30 of 30 checks passed. The offline test harness passed 24 of 24.
 
-This project validates the configuration of a Windows Server domain controller against a defined baseline.
+## What it checks
 
-The current lab target is `DC01` in the `corp.lab` test environment.
+| Area | DC01 domain controller | SRV01 member server |
+|---|:---:|:---:|
+| **Security settings** | | |
+| Microsoft Defender protection | | ✓ |
+| Advanced audit policy | ✓ | ✓ |
+| Password and lockout policy | ✓ | ✓ |
+| User rights assignment | ✓ | ✓ |
+| Administrators group members | ✓ | ✓ |
+| Built-in account state | ✓ | ✓ |
+| Security options (LAN Manager level, anonymous access) | ✓ | ✓ |
+| Domain firewall profile | ✓ | ✓ |
+| SMB signing | ✓ | |
+| WinRM Basic authentication disabled | ✓ | |
+| **Server health** | | |
+| Services, features and DNS client | ✓ | ✓ |
+| Identity, network and time sync | ✓ | ✓ |
+| Event log settings and recent errors | ✓ | ✓ |
+| Installed hotfix inventory and reboot indicators | ✓ | ✓ |
+| Scheduled task state | ✓ | ✓ |
+| Required files and content | ✓ | |
 
-The validation framework follows this QE workflow:
-
-```text
-Expected Configuration
-        ↓
-Collect Actual Windows State
-        ↓
-Compare Actual vs Expected
-        ↓
-PASS / FAIL Assertions
-        ↓
-Structured QE Results
-        ↓
-JSON Evidence
-        ↓
-Python Reporting
-        ↓
-Automation Exit Code
-```
-
-The validation tasks are designed to be read-only whenever possible so testing does not modify the system under test.
-
-## Current Validation Coverage
-
-The suite currently validates:
-
-- Windows services
-  - DNS
-  - NTDS
-  - WinRM
-  - Service existence
-  - Running state
-  - Automatic startup mode
-- DNS client configuration
-- Required Windows features
-  - Active Directory Domain Services
-  - DNS
-- SMB signing registry configuration
-- Required file existence
-- Required hosts file content
-
-## Project Structure
+## How it works
 
 ```text
-windows-qe-lab/
-├── inventory/
-├── playbooks/
-│   ├── dc01-validation-suite.yml
-│   └── tasks/
-│       ├── validate-services.yml
-│       ├── validate-dns.yml
-│       ├── validate-features.yml
-│       ├── validate-registry.yml
-│       └── validate-files.yml
-├── vars/
-│   ├── dc01-baseline.yml
-│   └── dc01-negative-baseline.yml
-├── scripts/
-│   ├── qe_report.py
-│   ├── run-qe-validation.sh
-│   ├── run-qe-negative-test.sh
-│   └── run-qe-missing-report-test.sh
-└── reports/
+Baseline (YAML) -> collect actual state (PowerShell over WinRM) -> compare -> PASS / FAIL -> JSON evidence -> Python report -> exit code
 ```
 
-## Run the Validation Workflow
-
-From the project root:
-
-```bash
-./scripts/run-qe-validation.sh
-```
-
-The workflow:
-
-1. Runs the Ansible validation suite against DC01.
-2. Collects structured expected-vs-actual results.
-3. Exports the results to JSON.
-4. Processes the JSON with Python.
-5. Displays a concise QE validation report.
-6. Returns an automation-friendly exit code.
-
-Example successful result:
-
-```text
-Total tests:  9
-Passed:       9
-Failed:       0
-```
-
-## Exit Codes
-
-The test harness uses exit codes to distinguish different outcomes:
-
-| Exit Code | Meaning |
+| Exit code | Meaning |
 |---|---|
-| `0` | Validation completed successfully |
-| `1` | One or more validation tests failed |
-| `2` | Workflow or report-generation failure |
+| `0` | Every check passed |
+| `1` | At least one check failed |
+| `2` | The run or its evidence is unusable, so there is no verdict |
 
-This allows the framework to integrate with future CI/CD or automated test systems.
+Code 2 matters most. Missing or malformed evidence is never reported as a pass.
 
-## Controlled Negative Testing
+## A bug this lab caught in itself
 
-The project includes controlled negative tests to verify that the reporting system detects failures correctly.
+A test script raised the System event log from 20 MB to 64 MB, and the suite still passed. The script wrote the size through the older Windows interface, while the check read it through the newer one.
 
-Run:
+[Pull request 33](https://github.com/M4n0sCyb3r/windows-server-qe-validation-lab/pull/33) fixed it. The check now reads the size three ways and saves its evidence before judging it. The same bad script was then run again and caught. The full story is in [Command Center](https://github.com/M4n0sCyb3r/command-center).
 
-```bash
-./scripts/run-qe-negative-test.sh
-```
+## Testing the tests
 
-The current controlled negative test produces an intentional SMB signing mismatch and verifies that the Python reporter:
+- **Negative suites** use deliberately wrong expectations to prove that failures are detected.
+- **Harness tests** feed the reporters missing, malformed and incomplete evidence.
+- **CI** runs syntax checks and the harness on every push. It has no access to the servers, so a green badge does not mean the lab was re-tested.
 
-- detects the failure;
-- reports expected vs actual values;
-- returns exit code `1`.
+## Run it
 
-A separate workflow-error test verifies missing-report handling:
+You need an Ansible controller, two Windows targets reachable over WinRM, and a local vault file based on `inventory/group_vars/windows.example.yml`.
 
 ```bash
-./scripts/run-qe-missing-report-test.sh
+./scripts/run-ci-checks.sh                  # offline, no servers needed
+./scripts/run-infrastructure-validation.sh  # both servers
+./scripts/run-qe-validation.sh              # DC01 only
+./scripts/run-srv01-validation.sh           # SRV01 only
 ```
 
-This returns exit code `2`.
+## Repository layout
 
-## Structured Test Results
+| Path | Contents |
+|---|---|
+| `playbooks/` | Validation suites, negative suites and `tasks/`, one file per check area |
+| `vars/` | Baselines for each server |
+| `scripts/` | Run scripts, Python reporters and harness tests |
+| `tests/` | Fixtures and regression playbooks |
 
-Validation results use a consistent structure:
+## Limits
 
-```json
-{
-    "test": "SMB Signing",
-    "expected": 1,
-    "actual": 1,
-    "result": "PASS"
-}
-```
-
-These records are collected by Ansible into `qe_results`, exported as JSON, and processed by Python.
-
-Generated runtime reports are stored under `reports/` and excluded from Git.
-
-## Technologies Practiced
-
-- Windows Server
-- PowerShell
-- Ansible
-- YAML
-- JSON
-- Python
-- Bash
-- Git
-- Infrastructure validation
-- Configuration baselines
-- Automated testing
-- Negative testing
-- Expected-vs-actual comparison
-- Failure propagation and exit codes
-- QE troubleshooting
-
-## Quality Engineering Principles
-
-This lab emphasizes:
-
-- establish the expected baseline first;
-- independently collect actual system state;
-- compare actual state against requirements;
-- use explicit PASS/FAIL assertions;
-- keep validation read-only where possible;
-- distinguish system failures from test-framework failures;
-- use controlled negative tests to prove failure detection;
-- produce repeatable machine-readable evidence;
-- preserve known-good checkpoints with Git.
+- **It measures drift, not hardening.** The baselines record how this lab is configured. They are not CIS or Microsoft recommendations, and some settings are weaker than those guides advise.
+- It sees only what the baseline lists. A failed assertion can stop a run before all requested scopes complete.
+- The suite uses a lab administrator account over WinRM on an isolated network. That is not a production design.
+- Everything here is a personal lab. It contains no employer systems or data.
